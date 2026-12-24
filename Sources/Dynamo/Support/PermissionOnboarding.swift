@@ -185,23 +185,32 @@ struct PermissionOnboardingView: View {
         if status == .granted {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(.green)
-        } else if permission == .fullDiskAccess || permission == .notificationMirror {
-            Button("System Settings") {
-                store.markAsked(permission)
-                store.openSystemSettings(for: permission)
-            }
-            .controlSize(.small)
         } else {
-            Button(busy == permission ? "Waiting…" : "Allow") {
-                Task {
-                    busy = permission
-                    await store.requestAccess(permission)
-                    busy = nil
+            HStack(spacing: 6) {
+                if permission.showsAllow(for: status) {
+                    Button(busy == permission ? "Waiting…" : "Allow") {
+                        Task {
+                            busy = permission
+                            await store.promptOrOpen(permission)
+                            busy = nil
+                        }
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy != nil || bulkBusy)
+                }
+                if permission.showsOpenSettings(for: status) {
+                    Button(permission.openSettingsTitle(for: status)) {
+                        Task {
+                            busy = permission
+                            await store.openAndWatch(permission)
+                            busy = nil
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(busy != nil || bulkBusy)
                 }
             }
-            .controlSize(.small)
-            .buttonStyle(.borderedProminent)
-            .disabled(busy != nil || bulkBusy)
         }
     }
 

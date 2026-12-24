@@ -90,6 +90,7 @@ private struct ExpandedPeekHubView: View {
     @ObservedObject var mirror: SystemNotificationMirror
     @ObservedObject private var ambientMode = AmbientModeStore.shared
     @State private var filter: HubInboxFilter = .all
+    @State private var showClearInboxConfirm = false
 
     private var filteredHistory: [PeekNotificationCenter.PeekHistoryItem] {
         hub.history.filter { filter.matches($0) }
@@ -164,6 +165,16 @@ private struct ExpandedPeekHubView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .notchAppear()
+        .confirmationDialog(
+            "Clear the notification inbox?",
+            isPresented: $showClearInboxConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Clear Inbox", role: .destructive) { hub.clearHistory() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This permanently removes every notification in the Hub. This can't be undone.")
+        }
     }
 
     private var header: some View {
@@ -432,7 +443,7 @@ private struct ExpandedPeekHubView: View {
             .disabled(hub.unreadCount == 0)
             .opacity(hub.unreadCount == 0 ? 0.4 : 1)
 
-            Button { hub.clearHistory() } label: {
+            Button { showClearInboxConfirm = true } label: {
                 NotchChipLabel(title: "Clear inbox", systemImage: "trash", active: false)
             }
             .buttonStyle(.plain)
