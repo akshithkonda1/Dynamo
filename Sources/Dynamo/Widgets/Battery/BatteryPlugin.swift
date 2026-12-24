@@ -29,6 +29,7 @@ final class BatteryPlugin: ObservableObject, NotchWidgetPlugin, NotchAmbientProv
     private let power = BatteryPowerMode.shared
     private var powerCancellable: Any?
     private var powerObservers = Set<AnyCancellable>()
+    private var isStarted = false
 
     init(provider: BatteryProvider? = nil) {
         if UserDefaults.standard.object(forKey: Self.showTipsKey) == nil {
@@ -49,6 +50,8 @@ final class BatteryPlugin: ObservableObject, NotchWidgetPlugin, NotchAmbientProv
     }
 
     func start() {
+        guard !isStarted else { return }
+        isStarted = true
         provider.start()
         handleSnapshot(provider.current)
         // Recompute insight when Low Power Mode flips system-side.
@@ -75,6 +78,7 @@ final class BatteryPlugin: ObservableObject, NotchWidgetPlugin, NotchAmbientProv
     }
 
     func stop() {
+        isStarted = false
         provider.stop()
         if let powerCancellable {
             NotificationCenter.default.removeObserver(powerCancellable)
