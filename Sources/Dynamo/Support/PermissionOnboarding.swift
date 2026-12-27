@@ -197,7 +197,7 @@ struct PermissionOnboardingView: View {
                     }
                     .controlSize(.small)
                     .buttonStyle(.borderedProminent)
-                    .disabled(busy != nil || bulkBusy)
+                    .disabled(busy == permission || bulkBusy)
                 }
                 if permission.showsOpenSettings(for: status) {
                     Button(permission.openSettingsTitle(for: status)) {
@@ -208,7 +208,7 @@ struct PermissionOnboardingView: View {
                         }
                     }
                     .controlSize(.small)
-                    .disabled(busy != nil || bulkBusy)
+                    .disabled(busy == permission || bulkBusy)
                 }
             }
         }
