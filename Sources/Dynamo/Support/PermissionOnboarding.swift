@@ -70,7 +70,7 @@ struct PermissionOnboardingView: View {
     @ObservedObject private var store = PermissionsStore.shared
     var onFinished: () -> Void
 
-    @State private var busy: DynamoPermission?
+    @State private var busyPermissions: Set<DynamoPermission> = []
     @State private var bulkBusy = false
 
     var body: some View {
@@ -185,23 +185,32 @@ struct PermissionOnboardingView: View {
         if status == .granted {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(.green)
-        } else if permission == .fullDiskAccess || permission == .notificationMirror {
-            Button("System Settings") {
-                store.markAsked(permission)
-                store.openSystemSettings(for: permission)
-            }
-            .controlSize(.small)
         } else {
-            Button(busy == permission ? "Waiting…" : "Allow") {
-                Task {
-                    busy = permission
-                    await store.requestAccess(permission)
-                    busy = nil
+            HStack(spacing: 6) {
+                if permission.showsAllow(for: status) {
+                    Button(busyPermissions.contains(permission) ? "Waiting…" : "Allow") {
+                        Task {
+                            busyPermissions.insert(permission)
+                            await store.promptOrOpen(permission)
+                            busyPermissions.remove(permission)
+                        }
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busyPermissions.contains(permission) || bulkBusy)
+                }
+                if permission.showsOpenSettings(for: status) {
+                    Button(permission.openSettingsTitle(for: status)) {
+                        Task {
+                            busyPermissions.insert(permission)
+                            await store.openAndWatch(permission)
+                            busyPermissions.remove(permission)
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(busyPermissions.contains(permission) || bulkBusy)
                 }
             }
-            .controlSize(.small)
-            .buttonStyle(.borderedProminent)
-            .disabled(busy != nil || bulkBusy)
         }
     }
 
@@ -222,7 +231,7 @@ struct PermissionOnboardingView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(busy != nil || bulkBusy)
+                .disabled(!busyPermissions.isEmpty || bulkBusy)
             }
             Button("Done") {
                 onFinished()

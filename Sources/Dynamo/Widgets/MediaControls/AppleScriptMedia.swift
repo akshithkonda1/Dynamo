@@ -479,9 +479,9 @@ final class AppleScriptMedia {
 
     private func runReturning(_ source: String) -> String? {
         guard allowsScript(source) else { return nil }
-        let result = Self.executeReturning(source)
+        let (result, errorNumber) = Self.executeReturningWithErrorNumber(source)
         if result == nil {
-            rememberAutomationFailure(for: source)
+            rememberAutomationFailure(for: source, errorNumber: errorNumber)
         } else {
             rememberAutomationSuccess(for: source)
         }
@@ -491,12 +491,13 @@ final class AppleScriptMedia {
     private func run(_ source: String) {
         guard allowsScript(source) else { return }
         Self.scriptQueue.async { [weak self] in
-            let ok = Self.execute(source)
+            let (_, errorNumber) = Self.executeReturningWithErrorNumber(source)
+            let ok = errorNumber == nil
             DispatchQueue.main.async {
                 if ok {
                     self?.rememberAutomationSuccess(for: source)
                 } else {
-                    self?.rememberAutomationFailure(for: source)
+                    self?.rememberAutomationFailure(for: source, errorNumber: errorNumber)
                 }
             }
         }
@@ -511,11 +512,17 @@ final class AppleScriptMedia {
         return result.stringValue
     }
 
-    @discardableResult
-    nonisolated private static func execute(_ source: String) -> Bool {
+    /// Like `executeReturning`, but also exposes the AppleScript error number
+    /// so callers can tell a TCC "not authorized" denial (-1743) apart from
+    /// "app isn't running" or another transient failure.
+    nonisolated private static func executeReturningWithErrorNumber(_ source: String) -> (value: String?, errorNumber: Int?) {
         var error: NSDictionary?
-        NSAppleScript(source: source)?.executeAndReturnError(&error)
-        return error == nil
+        guard let script = NSAppleScript(source: source) else { return (nil, nil) }
+        let result = script.executeAndReturnError(&error)
+        if let error {
+            return (nil, (error[NSAppleScript.errorNumber] as? NSNumber)?.intValue)
+        }
+        return (result.stringValue, nil)
     }
 
     nonisolated private static func collectInfo(musicRunning: Bool, spotifyRunning: Bool) -> NowPlayingInfo? {
@@ -637,13 +644,17 @@ final class AppleScriptMedia {
         }
     }
 
-    private func rememberAutomationFailure(for source: String) {
-        // Only mark denied when the error is likely a TCC denial, not "app not running".
+    private func rememberAutomationFailure(for source: String, errorNumber: Int?) {
+        // Only mark denied on a genuine TCC denial (-1743) — a transient
+        // failure like "app isn't running" (-600/-609) says nothing about
+        // whether Automation permission was actually granted, so leave the
+        // remembered status alone (it'll resolve on the next success/probe).
+        guard errorNumber == -1743 else { return }
         if source.contains(Self.musicBundle) || source.contains("Music") {
-            if PermissionsStore.shared.status(for: .automationMusic) == .notDetermined {
-                // Leave notDetermined until OS probe / success.
-                return
-            }
+            PermissionsStore.shared.recordDenied(.automationMusic)
+        }
+        if source.contains(Self.spotifyBundle) || source.contains("Spotify") {
+            PermissionsStore.shared.recordDenied(.automationSpotify)
         }
     }
 }

@@ -37,6 +37,7 @@ final class SystemHUDController: ObservableObject {
     private var lastBrightness: Float?
     private var brightnessPoll: Timer?
     private var defaultsObserver: NSObjectProtocol?
+    private var permissionsObserver: NSObjectProtocol?
 
     func attach(notch: NotchWindowController) {
         self.notch = notch
@@ -60,7 +61,7 @@ final class SystemHUDController: ObservableObject {
         startBrightnessPoll()
         refreshInterceptionMode()
 
-        NotificationCenter.default.addObserver(
+        permissionsObserver = NotificationCenter.default.addObserver(
             forName: .dynamoPermissionsDidApply,
             object: nil,
             queue: .main
@@ -81,6 +82,10 @@ final class SystemHUDController: ObservableObject {
         if let defaultsObserver {
             NotificationCenter.default.removeObserver(defaultsObserver)
             self.defaultsObserver = nil
+        }
+        if let permissionsObserver {
+            NotificationCenter.default.removeObserver(permissionsObserver)
+            self.permissionsObserver = nil
         }
         stopObserveMonitors()
         interceptor.stop()
