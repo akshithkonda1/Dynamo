@@ -1,6 +1,47 @@
 import AppKit
 import SwiftUI
 
+/// How snappy transport button presses and track-swap animations feel.
+/// Purely a motion/UI setting — never touches polling cadence or the
+/// AppleScript queue, so picking "Instant" can't overload anything.
+enum MediaPlaybackFeel: String, CaseIterable, Identifiable {
+    case instant
+    case snappy
+    case relaxed
+
+    static let storageKey = "dynamo.media.playbackFeel"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .instant: return "Instant"
+        case .snappy: return "Snappy (Default)"
+        case .relaxed: return "Relaxed"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .instant: return "Near-zero settle time — taps register as fast as the eye can follow. Good if any animation delay feels like lag."
+        case .snappy: return "Dynamo's tuned default — quick but still feels like real motion."
+        case .relaxed: return "Slower, calmer settle — eases each press instead of snapping."
+        }
+    }
+
+    /// Multiplies the spring `response` (settle time) used by transport
+    /// button presses and the play/pause icon swap. Clamped well above zero
+    /// so SwiftUI always has a real, finite spring to animate — a literal
+    /// 0-duration spring can pop/flicker instead of looking "instant."
+    var responseScale: Double {
+        switch self {
+        case .instant: return 0.35
+        case .snappy: return 1.0
+        case .relaxed: return 2.4
+        }
+    }
+}
+
 /// Media controls widget. Talks only to `NowPlayingProvider` — never to a
 /// concrete data source. Swapping mock ↔ real happens at construction time.
 @MainActor
@@ -30,6 +71,9 @@ final class MediaControlsPlugin: ObservableObject, NotchWidgetPlugin, NotchAmbie
     private var suppressNextPeek = true
     /// After next/previous, poll briefly until the track key changes.
     private var skipProbeWorkItems: [DispatchWorkItem] = []
+    /// After a play/pause tap, poll briefly to confirm (or correct) the
+    /// optimistic flip below.
+    private var playProbeWorkItems: [DispatchWorkItem] = []
 
     init(provider: NowPlayingProvider? = nil) {
         if UserDefaults.standard.object(forKey: Self.motionArtworkKey) == nil {
@@ -60,6 +104,7 @@ final class MediaControlsPlugin: ObservableObject, NotchWidgetPlugin, NotchAmbie
 
     func stop() {
         cancelSkipProbe()
+        cancelPlayProbe()
         provider.stop()
     }
 
@@ -140,7 +185,15 @@ final class MediaControlsPlugin: ObservableObject, NotchWidgetPlugin, NotchAmbie
         AnyView(MediaControlsSettingsView(plugin: self))
     }
 
-    func togglePlayPause() { provider.togglePlayPause() }
+    /// Flips the icon immediately (optimistic) so the tap feels instant
+    /// regardless of how long Music/Spotify/MediaRemote actually takes to
+    /// confirm, then verifies — and self-corrects — with a fast probe.
+    func togglePlayPause() {
+        let expected = !info.isPlaying
+        info.isPlaying = expected
+        provider.togglePlayPause()
+        probePlayState(expected: expected)
+    }
 
     func nextTrack() {
         provider.nextTrack()
@@ -185,6 +238,39 @@ final class MediaControlsPlugin: ObservableObject, NotchWidgetPlugin, NotchAmbie
     private func cancelSkipProbe() {
         for item in skipProbeWorkItems { item.cancel() }
         skipProbeWorkItems.removeAll()
+    }
+
+    /// Confirms the optimistic play/pause flip against reality, fast.
+    /// Unlike the skip probe above, this only ever touches `info` once the
+    /// real state actually matches what we expect (or, on the very last
+    /// tick, accepts whatever is real) — never on every tick — so it can't
+    /// stomp the instant flip back to stale state while Music/Spotify is
+    /// still catching up.
+    private func probePlayState(expected: Bool) {
+        cancelPlayProbe()
+        let delays: [TimeInterval] = [0.05, 0.12, 0.25, 0.45, 0.75, 1.2]
+        for (index, delay) in delays.enumerated() {
+            let isLastTick = index == delays.count - 1
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                let current = self.provider.current
+                if current.isPlaying == expected {
+                    self.handleInfoChange(current)
+                    self.cancelPlayProbe()
+                } else if isLastTick {
+                    // Command didn't take (e.g. nothing was actually playing) —
+                    // trust reality over the optimistic guess.
+                    self.handleInfoChange(current)
+                }
+            }
+            playProbeWorkItems.append(work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    }
+
+    private func cancelPlayProbe() {
+        for item in playProbeWorkItems { item.cancel() }
+        playProbeWorkItems.removeAll()
     }
 
     /// Open Music / Spotify and reveal the current track / playlist context.
@@ -893,8 +979,10 @@ private struct AmplifyToggleButtonStyle: ButtonStyle {
 private struct MediaTransportButtonStyle: ButtonStyle {
     var diameter: CGFloat
     var role: MediaTransportRole
+    @AppStorage(MediaPlaybackFeel.storageKey) private var feelRaw = MediaPlaybackFeel.snappy.rawValue
 
     func makeBody(configuration: Configuration) -> some View {
+        let feel = MediaPlaybackFeel(rawValue: feelRaw) ?? .snappy
         configuration.label
             .background(
                 Circle()
@@ -912,7 +1000,10 @@ private struct MediaTransportButtonStyle: ButtonStyle {
                     )
             )
             .scaleEffect(configuration.isPressed ? 0.90 : 1.0)
-            .animation(.spring(response: 0.18, dampingFraction: 0.78), value: configuration.isPressed)
+            .animation(
+                .spring(response: 0.18 * feel.responseScale, dampingFraction: 0.78),
+                value: configuration.isPressed
+            )
             .contentShape(Circle())
     }
 
@@ -988,9 +1079,34 @@ private struct MediaControlsSettingsView: View {
     @ObservedObject var plugin: MediaControlsPlugin
     @ObservedObject private var amplify = MediaAmplifyController.shared
     @ObservedObject private var meeting = MeetingMode.shared
+    @AppStorage(MediaPlaybackFeel.storageKey) private var playbackFeelRaw = MediaPlaybackFeel.snappy.rawValue
+
+    private var playbackFeel: MediaPlaybackFeel {
+        MediaPlaybackFeel(rawValue: playbackFeelRaw) ?? .snappy
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Text("Transport feel")
+                .font(.subheadline.weight(.semibold))
+            Picker("Transport feel", selection: $playbackFeelRaw) {
+                ForEach(MediaPlaybackFeel.allCases) { feel in
+                    Text(feel.label).tag(feel.rawValue)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            Text(playbackFeel.subtitle)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Play, pause, previous, and next always respond the instant you tap — this only tunes how the button's own motion feels while that happens.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+
             Toggle("Amplify (Symphony EQ)", isOn: $amplify.isEnabled)
             Picker("Profile", selection: $amplify.profile) {
                 ForEach(MediaAmplifyProfile.allCases) { profile in
